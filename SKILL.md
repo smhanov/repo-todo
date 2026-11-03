@@ -16,7 +16,7 @@ Use this for a repository's bugs, features, implementation plans, and task statu
 
 ## Board
 
-Use this exact structure; keep empty tables. One row per item, in exactly one section. Use single-line cells, relative plan links, and `—` for empty values.
+Use this exact structure; keep empty tables. One row per item, in exactly one section. Use single-line cells, relative plan links, and `—` for empty values. Spacing is part of the format: exactly one blank line between blocks and none at the end of the file — never pad a section with blank lines (`board.py fix` restores canonical spacing).
 
 ```markdown
 # Tasks
@@ -63,13 +63,15 @@ This skill ships `board.py` next to this file: a stdlib-only Python 3 script (an
 ```bash
 python3 <this-skill-dir>/board.py validate   # list problems; exit 0 clean, 1 if any ERROR
 python3 <this-skill-dir>/board.py next-id    # prints the next free ID (numeric max of plan files AND board rows, + 1)
+python3 <this-skill-dir>/board.py fix         # rewrite with canonical spacing (collapse blank-line runs)
 python3 <this-skill-dir>/board.py move T007 in-progress --notes "owner=<agent>; updated=<UTC timestamp>"
 python3 <this-skill-dir>/board.py move T007 done --priority P1 --notes "completed=2026-10-27"
 ```
 
-- `move` never creates duplicates: it relocates the row for that ID, collapses any duplicates already on the board (printing a warning), inserts in board order (priority, then ID; Done newest first), and is a no-op when the row is already in place. `--notes` replaces the Notes cell; `--priority P#` re-prioritizes.
+- `move` never creates duplicates: it relocates the row for that ID, collapses any duplicates already on the board (printing a warning), inserts in board order (priority, then ID; Done newest first), and is a no-op when the row is already in place. `--notes` replaces the Notes cell; `--priority P#` re-prioritizes. Every write is normalized: one blank line between blocks, no trailing whitespace, no blank run at the end of the file — so repeated sessions cannot grow the board's vertical gaps.
+- `fix` rewrites the board with that same canonical spacing and is idempotent. Run it once on a board that already accumulated blank lines; `validate` warns with the longest run it finds.
 - `next-id` is only a calculation. Claim the ID it prints by creating the plan file first, then re-run it — same rule as the manual procedure below.
-- Run `validate` after any manual board edit and before marking an item Done; fix every ERROR before proceeding. Warnings flag convention drift (missing `owner=`/`completed=`, unsorted rows) and are worth fixing but do not gate.
+- Run `fix` and then `validate` after any manual board edit (hand-added rows are where blank runs and stray spacing come from), and before marking an item Done; fix every ERROR before proceeding. Warnings flag convention drift (missing `owner=`/`completed=`, unsorted rows, blank-line runs) and are worth fixing but do not gate.
 
 ## Workflow
 

@@ -2,15 +2,19 @@
 """board.py — mechanical board management for repo-todo (.plans/todo.md).
 
 Hand-editing the board is how duplicate rows happen. This script does the
-three mechanical operations safely and identically on every machine:
+mechanical operations safely and identically on every machine:
 
   validate            check structure, duplicate IDs, plan links, conventions
   next-id             print the next free task ID (numeric max + 1)
+  fix                 rewrite with canonical spacing (collapse blank-line runs)
   move ID SECTION     move a row between sections; idempotent, never duplicates
+                      (every write is spacing-normalized, so blank lines
+                      cannot accumulate across sessions)
 
 Examples:
   python3 board.py validate
   python3 board.py next-id
+  python3 board.py fix
   python3 board.py move T007 in-progress --notes "owner=hermes; updated=2026-10-27T17:00Z"
   python3 board.py move T007 done --priority P1 --notes "completed=2026-10-27"
 
@@ -107,8 +111,9 @@ def row_sort_key(cells):
     return (pnum, inum)
 
 
-def build_row_line(cells, newline="\n"):
-    return "| " + " | ".join(c.strip() for c in cells) + " |" + newline
+def build_row_line(cells):
+    """One table row. No trailing newline: write_board joins lines with one."""
+    return "| " + " | ".join(c.strip() for c in cells) + " |"
 
 
 def board_path(root):
@@ -139,6 +144,21 @@ def write_board(path, lines):
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def normalize_lines(lines):
+    """Canonical spacing: no trailing whitespace, at most one blank line between
+    blocks, no leading or trailing blank lines. Idempotent."""
+    out = []
+    for line in lines:
+        line = line.rstrip()
+        if not line:
+            if not out or out[-1] == "":
+                continue  # drop leading blanks and collapse runs
+        out.append(line)
+    while out and out[-1] == "":
+        out.pop()
+    return out
 
 
 def section_key_from_heading(title):
@@ -260,6 +280,14 @@ def cmd_validate(root, _args):
 
     if not any(HEADING1_RE.match(l) for l in lines):
         warn("no '# Tasks' H1 heading found")
+
+    run = worst = 0
+    for line in lines:
+        run = run + 1 if not line.strip() else 0
+        worst = max(worst, run)
+    if worst > 1:
+        warn("%d consecutive blank lines between blocks — run 'board.py fix' to collapse them"
+             % worst)
 
     for key, title in SECTION_TITLES:
         if key not in sections:
@@ -467,7 +495,7 @@ def cmd_move(root, args):
     # Re-parse the reduced file to find the insertion point.
     sections2, _o, _s, _p = parse_board(kept)
     sec = sections2.get(target)
-    new_line = build_row_line(cells, newline="\n")
+    new_line = build_row_line(cells)
 
     if sec is None:
         err("section '## %s' missing from board — run validate and fix structure first"
@@ -477,8 +505,8 @@ def cmd_move(root, args):
     ins = None
     if sec.table_start < 0:
         ins = sec.heading_idx + 1  # will splice header + separator + row
-        splice = ["| %s |" % " | ".join(EXPECTED_HEADER_CELLS) + "\n",
-                  "| --- | --- | --- | --- |\n", new_line]
+        splice = ["| %s |" % " | ".join(EXPECTED_HEADER_CELLS),
+                  "| --- | --- | --- | --- |", new_line]
     else:
         rows = sec.rows
         if target == "done":
@@ -495,7 +523,7 @@ def cmd_move(root, args):
             splice = [new_line]
 
     kept[ins:ins] = splice
-    write_board(path, kept)
+    write_board(path, normalize_lines(kept))
 
     where = dict(SECTION_TITLES)[target]
     if dups:
@@ -508,20 +536,46 @@ def cmd_move(root, args):
 
 
 # ---------------------------------------------------------------------------
+# fix
+
+def cmd_fix(root, _args):
+    """Rewrite the board with canonical spacing (collapses accumulated blank lines)."""
+    lines, path = read_board(root)
+    if lines is None:
+        err("board not found: %s (run from the checkout root, or pass --root)" % path)
+        return 2
+    fixed = normalize_lines(lines)
+    if fixed == lines:
+        print("OK: spacing already canonical, nothing to do — %s" % path)
+        return 0
+    removed = len(lines) - len(fixed)
+    write_board(path, fixed)
+    print("OK: rewrote %s (removed %d blank/whitespace line(s))" % (path, removed))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 
 def main(argv):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default=None, metavar="DIR",
                         help="checkout root containing .plans/ (default: cwd)")
+    # Subparsers get --root too, but must not overwrite a value given before the
+    # subcommand: a plain default=None there silently discarded --root.
+    common_sub = argparse.ArgumentParser(add_help=False)
+    common_sub.add_argument("--root", default=argparse.SUPPRESS, metavar="DIR",
+                            help="checkout root containing .plans/ (default: cwd)")
 
     ap = argparse.ArgumentParser(prog="board.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  parents=[common])
     sub = ap.add_subparsers(dest="cmd")
 
-    p_v = sub.add_parser("validate", parents=[common], help="check the board for problems")
-    p_n = sub.add_parser("next-id", parents=[common], help="print the next free task ID")
-    p_m = sub.add_parser("move", parents=[common], help="move/update a row, never duplicating it")
+    p_v = sub.add_parser("validate", parents=[common_sub], help="check the board for problems")
+    p_n = sub.add_parser("next-id", parents=[common_sub], help="print the next free task ID")
+    p_f = sub.add_parser("fix", parents=[common_sub],
+                         help="rewrite the board with canonical spacing (collapse blank-line runs)")
+    p_m = sub.add_parser("move", parents=[common_sub], help="move/update a row, never duplicating it")
     p_m.add_argument("id", help="task ID, e.g. T007 (T7 / 7 accepted)")
     p_m.add_argument("section", help="todo | in-progress | blocked | done")
     p_m.add_argument("--notes", default=None, metavar="TEXT", help="replace the Notes cell")
@@ -537,7 +591,8 @@ def main(argv):
         err("root directory not found: %s" % root)
         return 2
 
-    return {"validate": cmd_validate, "next-id": cmd_next_id, "move": cmd_move}[args.cmd](root, args)
+    return {"validate": cmd_validate, "next-id": cmd_next_id,
+            "fix": cmd_fix, "move": cmd_move}[args.cmd](root, args)
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ No runtime, no dependencies, no lock-in. It's a convention plus a precise instru
 
 ## The board
 
-All state lives in `.plans/todo.md`. The structure is fixed so agents (and humans) can parse it at a glance:
+All state lives in `.plans/todo.md`. The structure is fixed so agents (and humans) can parse it at a glance. So is the spacing: exactly one blank line between blocks, none at the end of the file.
 
 ```markdown
 # Tasks
@@ -101,11 +101,14 @@ Hand-editing `todo.md` is how duplicate rows happen, so the skill ships `board.p
 ```bash
 python3 <skill-dir>/board.py validate    # duplicates, bad priorities, missing/orphaned plan files, convention drift
 python3 <skill-dir>/board.py next-id     # the next free task ID
+python3 <skill-dir>/board.py fix         # rewrite with canonical spacing (collapse blank-line runs)
 python3 <skill-dir>/board.py move T007 in-progress --notes "owner=agent; updated=2026-10-27T17:00Z"
 python3 <skill-dir>/board.py move T007 done --priority P1 --notes "completed=2026-10-27"
 ```
 
-`move` is idempotent and can never create a duplicate: it relocates the single row for that ID, collapses any duplicates already on the board (with a warning), and inserts in board order — priority then ID for open sections, newest first in Done. `validate` exits 1 when it finds a real problem (duplicate IDs, a row with no plan file, an orphaned plan file, an invalid priority), so it can gate a completion claim. Prefer the script over editing the board by hand; the manual procedures are the fallback for machines without python3.
+`move` is idempotent and can never create a duplicate: it relocates the single row for that ID, collapses any duplicates already on the board (with a warning), and inserts in board order — priority then ID for open sections, newest first in Done. Every write goes through one normalizer, so the board keeps exactly one blank line between blocks and no blank run at the end of the file no matter how many sessions edit it; `fix` applies the same normalization on demand to a board that already accumulated gaps, and `validate` warns with the longest blank run it finds. `validate` exits 1 when it finds a real problem (duplicate IDs, a row with no plan file, an orphaned plan file, an invalid priority), so it can gate a completion claim. Prefer the script over editing the board by hand; the manual procedures are the fallback for machines without python3.
+
+`board.py` has a regression suite: `python3 -m unittest test_board` (stdlib only, ~2 s).
 
 ## Draft plans: capture now, think later
 

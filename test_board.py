@@ -179,6 +179,96 @@ class BoardTest(unittest.TestCase):
         r = self.run_board("validate")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
+    # -- init: the anti-clobber gate ------------------------------------------
+    def bare_dir(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return d
+
+    def test_init_creates_fresh_board(self):
+        d = self.bare_dir()  # no .plans/ at all
+        r = self.run_board("init", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(d, ".plans", "todo.md")))
+        v = self.run_board("validate", cwd=d)
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        self.assertFalse(os.path.isfile(os.path.join(d, ".plans", "todo.md.bak")),
+                         "no backup should exist before the first rewrite")
+
+    def test_init_refuses_when_board_exists(self):
+        before = self.read()
+        r = self.run_board("init")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("already exists", r.stdout + r.stderr)
+        self.assertEqual(self.read(), before)
+
+    def test_init_refuses_when_plan_files_exist(self):
+        """The 2026-11-14 eh-trade incident: 336 plan files, a hidden-dir-blind
+        glob reported 'no .plans/', and the agent wrote an empty board over it."""
+        d = self.bare_dir()
+        os.makedirs(os.path.join(d, ".plans"))
+        with open(os.path.join(d, ".plans", "T342-minimize-yahoo-api-usage.md"), "w") as f:
+            f.write("plan\n")
+        r = self.run_board("init", cwd=d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("not empty", r.stdout + r.stderr)
+        self.assertIn("LOST board", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(d, ".plans", "todo.md")),
+                         "init must not create a board over existing plan files")
+
+    def test_init_refuses_when_other_entries_exist(self):
+        d = self.bare_dir()
+        os.makedirs(os.path.join(d, ".plans", "research"))
+        r = self.run_board("init", cwd=d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(d, ".plans", "todo.md")))
+
+    def test_init_allows_hidden_entries(self):
+        d = self.bare_dir()
+        os.makedirs(os.path.join(d, ".plans"))
+        with open(os.path.join(d, ".plans", ".todo-leftover"), "w") as f:
+            f.write("junk\n")
+        r = self.run_board("init", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    # -- one-write-deep backup -------------------------------------------------
+    def test_every_write_keeps_previous_board_in_bak(self):
+        self.add_row("Todo", "T001")
+        before = self.read()
+        r = self.run_board("move", "T001", "in-progress", "--notes", "owner=a; updated=1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.dir, ".plans", "todo.md.bak")) as f:
+            bak = f.read()
+        self.assertEqual(bak, before)           # pre-move content preserved
+        self.assertNotEqual(self.read(), bak)   # board moved on
+        v = self.run_board("validate")          # .bak must not confuse the parser
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+
+    def test_restore_from_bak_validates(self):
+        self.add_row("Todo", "T001")
+        self.run_board("move", "T001", "done", "--notes", "completed=2026-11-14")
+        shutil.copyfile(os.path.join(self.dir, ".plans", "todo.md.bak"), self.path())
+        r = self.run_board("validate")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("| T001 |", self.read())
+
+    # -- status ------------------------------------------------------------------
+    def test_status_reports_counts_and_lost_board_warning(self):
+        self.add_row("Todo", "T001")
+        r = self.run_board("status")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rows: 1", r.stdout)
+        self.assertIn("plan files: 1", r.stdout)
+        self.assertIn("backup: none", r.stdout)
+        # Lost board: board.py wrote a backup, then the board vanished.
+        self.run_board("move", "T001", "done", "--notes", "completed=2026-11-14")
+        os.remove(self.path())
+        r2 = self.run_board("status")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("absent", r2.stdout)
+        self.assertIn("LOST board", r2.stdout)
+        self.assertIn("todo.md.bak", r2.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

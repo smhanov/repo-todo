@@ -5,6 +5,8 @@ Hand-editing the board is how duplicate rows happen. This script does the
 mechanical operations safely and identically on every machine:
 
   validate            check structure, duplicate IDs, plan links, conventions
+  status              report board, plan-file, and backup state (read-only)
+  init                create the canonical empty board; refuses unless safe
   next-id             print the next free task ID (numeric max + 1)
   fix                 rewrite with canonical spacing (collapse blank-line runs)
   move ID SECTION     move a row between sections; idempotent, never duplicates
@@ -12,11 +14,16 @@ mechanical operations safely and identically on every machine:
                       cannot accumulate across sessions)
 
 Examples:
+  python3 board.py status
+  python3 board.py init
   python3 board.py validate
   python3 board.py next-id
   python3 board.py fix
   python3 board.py move T007 in-progress --notes "owner=hermes; updated=2026-10-27T17:00Z"
   python3 board.py move T007 done --priority P1 --notes "completed=2026-10-27"
+
+Every write first copies the current board to .plans/todo.md.bak (one write
+deep), so a lost or clobbered board is one `cp` away from recovery.
 
 Sections: todo | in-progress | blocked | done (several aliases accepted).
 
@@ -27,6 +34,7 @@ Stdlib only; runs on any Python 3.6+ (Linux, macOS, anywhere).
 import argparse
 import os
 import re
+import shutil
 import sys
 import tempfile
 
@@ -34,6 +42,28 @@ import tempfile
 # Constants
 
 BOARD_REL_PATH = os.path.join(".plans", "todo.md")
+BACKUP_REL_PATH = BOARD_REL_PATH + ".bak"          # .plans/todo.md.bak
+
+# Canonical empty board written by `init`. Keep in sync with SKILL.md.
+TEMPLATE_LINES = [
+    "# Tasks",
+    "",
+    "## Todo",
+    "| Priority | ID | Description / plan | Notes |",
+    "| --- | --- | --- | --- |",
+    "",
+    "## In Progress",
+    "| Priority | ID | Description / plan | Notes |",
+    "| --- | --- | --- | --- |",
+    "",
+    "## Blocked",
+    "| Priority | ID | Description / plan | Notes |",
+    "| --- | --- | --- | --- |",
+    "",
+    "## Done",
+    "| Priority | ID | Description / plan | Notes |",
+    "| --- | --- | --- | --- |",
+]
 
 # Canonical section key -> heading text used in the template.
 SECTION_TITLES = [
@@ -133,6 +163,10 @@ def read_board(root):
 
 def write_board(path, lines):
     directory = os.path.dirname(os.path.abspath(path))
+    # One-write-deep backup: keep the current board before replacing it, so any
+    # bad write (or an agent clobbering the board) is recoverable from .bak.
+    if os.path.isfile(path):
+        shutil.copyfile(path, path + ".bak")
     fd, tmp = tempfile.mkstemp(prefix=".todo-", suffix=".md", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -555,6 +589,95 @@ def cmd_fix(root, _args):
 
 
 # ---------------------------------------------------------------------------
+# status
+
+def cmd_status(root, _args):
+    """Read-only report: board, plan files, backup. Never changes anything."""
+    path = board_path(root)
+    plans_dir = os.path.join(root, ".plans")
+    bak_path = os.path.join(root, BACKUP_REL_PATH)
+
+    if os.path.isfile(path):
+        lines, _ = read_board(root)
+        sections, _o, _s, _p = parse_board(lines)
+        counts = dict((k, len(sections[k].rows) if k in sections else 0)
+                      for k, _t in SECTION_TITLES)
+        total = sum(counts.values())
+        print("board: %s" % path)
+        print("  rows: %d (todo=%d in-progress=%d blocked=%d done=%d)"
+              % (total, counts["todo"], counts["in-progress"], counts["blocked"], counts["done"]))
+    else:
+        print("board: absent — %s" % path)
+
+    nums = plan_file_nums(plans_dir)
+    print("plan files: %d in %s" % (len(nums), plans_dir))
+    if nums:
+        best = max(n for n, _f in nums)
+        print("  highest plan ID: %s" % ("T%03d" % best if best < 1000 else "T%d" % best))
+
+    if os.path.isfile(bak_path):
+        print("backup: %s (a board existed before; restore with: cp '%s' '%s')"
+              % (bak_path, bak_path, path))
+    else:
+        print("backup: none")
+
+    if not os.path.isfile(path) and nums:
+        warn("%d plan file(s) with no board — this looks like a LOST board, not a fresh "
+             "checkout. Do NOT init; recover todo.md (backup, transcripts) first." % len(nums))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# init
+
+def cmd_init(root, _args):
+    """Create the canonical empty board — only when that cannot destroy work.
+
+    Refuses when a board already exists, or when .plans/ holds any visible
+    entry (plan files, research dirs, a backup): those mean the board is
+    present or was lost, and writing the empty template would clobber it.
+    """
+    path = board_path(root)
+    plans_dir = os.path.join(root, ".plans")
+
+    if os.path.isfile(path):
+        lines, _ = read_board(root)
+        sections, _o, _s, _p = parse_board(lines)
+        n = sum(len(s.rows) for s in sections.values())
+        err("refusing to init: board already exists (%d row(s)) — %s" % (n, path))
+        print("%s inspect it with 'board.py status'; check it with 'board.py validate'" % (W,))
+        return 2
+
+    if os.path.exists(plans_dir) and not os.path.isdir(plans_dir):
+        err("refusing to init: %s exists and is not a directory" % plans_dir)
+        return 2
+
+    entries = sorted(e for e in os.listdir(plans_dir) if not e.startswith(".")) \
+        if os.path.isdir(plans_dir) else []
+    if entries:
+        plan_count = len(plan_file_nums(plans_dir))
+        err("refusing to init: %s is not empty (%d visible entr%s: %s%s)"
+            % (plans_dir, len(entries), "y" if len(entries) == 1 else "ies",
+               ", ".join(entries[:3]), ", ..." if len(entries) > 3 else ""))
+        if plan_count:
+            print("%s %d plan file(s) T*.md present" % (W, plan_count))
+        bak = os.path.join(root, BACKUP_REL_PATH)
+        if os.path.isfile(bak):
+            print("%s a backup board exists: restore it with: cp '%s' '%s'" % (W, bak, path))
+        print("%s this looks like a LOST board, not a fresh checkout — do not overwrite it." % (W,))
+        print("%s recover .plans/todo.md instead (backup, editor history, transcripts), "
+              "or remove the leftover files yourself, then re-run init." % (W,))
+        return 2
+
+    if not os.path.isdir(plans_dir):
+        os.makedirs(plans_dir)
+    write_board(path, list(TEMPLATE_LINES))
+    print("OK: created %s (canonical empty board)" % path)
+    print("%s claim the first ID with 'board.py next-id'" % (W,))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 
 def main(argv):
     common = argparse.ArgumentParser(add_help=False)
@@ -572,6 +695,10 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd")
 
     p_v = sub.add_parser("validate", parents=[common_sub], help="check the board for problems")
+    p_s = sub.add_parser("status", parents=[common_sub],
+                         help="report board, plan-file, and backup state (read-only)")
+    p_i = sub.add_parser("init", parents=[common_sub],
+                         help="create the canonical empty board; refuses unless safe")
     p_n = sub.add_parser("next-id", parents=[common_sub], help="print the next free task ID")
     p_f = sub.add_parser("fix", parents=[common_sub],
                          help="rewrite the board with canonical spacing (collapse blank-line runs)")
@@ -591,8 +718,8 @@ def main(argv):
         err("root directory not found: %s" % root)
         return 2
 
-    return {"validate": cmd_validate, "next-id": cmd_next_id,
-            "fix": cmd_fix, "move": cmd_move}[args.cmd](root, args)
+    return {"validate": cmd_validate, "status": cmd_status, "init": cmd_init,
+            "next-id": cmd_next_id, "fix": cmd_fix, "move": cmd_move}[args.cmd](root, args)
 
 
 if __name__ == "__main__":

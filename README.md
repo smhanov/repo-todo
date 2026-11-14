@@ -99,6 +99,8 @@ Agents must not invent that ID or copy `T001` from an example. Run `python3 <ski
 Hand-editing `todo.md` is how duplicate rows happen, so the skill ships `board.py` — a single-file, stdlib-only Python 3 script (any python3 ≥ 3.6; Linux, macOS, WSL, CI) that does the mechanical parts identically everywhere. Run it from the repo root:
 
 ```bash
+python3 <skill-dir>/board.py status      # board, plan-file, and backup state (read-only)
+python3 <skill-dir>/board.py init        # create the canonical empty board; refuses unless .plans/ is empty
 python3 <skill-dir>/board.py validate    # duplicates, bad priorities, missing/orphaned plan files, convention drift
 python3 <skill-dir>/board.py next-id     # the next free task ID
 python3 <skill-dir>/board.py fix         # rewrite with canonical spacing (collapse blank-line runs)

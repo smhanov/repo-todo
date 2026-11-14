@@ -9,7 +9,7 @@ Use this for a repository's bugs, features, implementation plans, and task statu
 
 ## Setup
 
-- Use the target checkout root; read its applicable agent instructions, existing board, and existing files in `.plans/`. Create `.plans/` and `.plans/todo.md` if absent; preserve existing tasks and plans.
+- Use the target checkout root; read its applicable agent instructions, and survey the board with `python3 <this-skill-dir>/board.py status`. Never decide whether the board exists from a glob or `ls`: glob tools skip hidden (dot) directories, and `.plans/` is hidden, so an empty result proves nothing. Create a missing board only with `board.py init` — it writes the canonical empty board and refuses unless `.plans/` is empty, because plan files or a leftover backup mean the board exists or was lost (recover it; do not overwrite). NEVER create, overwrite, or delete `.plans/todo.md` with Write/Edit/file tools: `board.py` is the only writer. Preserve existing tasks and plans.
 - Ensure root `.gitignore` ignores `.plans/`; append `/.plans/` only if no effective rule there covers it. Preserve other rules; verify with `git check-ignore --no-index`. Do not untrack already tracked files automatically.
 - Treat `.plans/todo.md` as authoritative for status. Ignored plans are checkout-local: parallel worktrees need one coordinator board and explicit plan handoffs.
 - Never refer to plans in source code. `.plans/` contents are temporary working notes, not part of the codebase. Do not add imports, comments, links, or task/plan IDs pointing at plans in source files.
@@ -61,15 +61,19 @@ Use this exact structure; keep empty tables. One row per item, in exactly one se
 This skill ships `board.py` next to this file: a stdlib-only Python 3 script (any python3 ≥ 3.6; Linux, macOS, anywhere) that does the mechanical board work without the hand-editing mistakes that create duplicate rows. Prefer it for every board transition, ID allocation, and check; the manual procedures in this file are the fallback when python3 is unavailable. Run it from the checkout root (or pass `--root <path>`):
 
 ```bash
+python3 <this-skill-dir>/board.py status     # report board, plan-file, and backup state (read-only)
+python3 <this-skill-dir>/board.py init       # create the canonical empty board; refuses unless .plans/ is empty
 python3 <this-skill-dir>/board.py validate   # list problems; exit 0 clean, 1 if any ERROR
 python3 <this-skill-dir>/board.py next-id    # prints the next free ID (numeric max of plan files AND board rows, + 1)
-python3 <this-skill-dir>/board.py fix         # rewrite with canonical spacing (collapse blank-line runs)
+python3 <this-skill-dir>/board.py fix        # rewrite with canonical spacing (collapse blank-line runs)
 python3 <this-skill-dir>/board.py move T007 in-progress --notes "owner=<agent>; updated=<UTC timestamp>"
 python3 <this-skill-dir>/board.py move T007 done --priority P1 --notes "completed=2026-10-27"
 ```
 
 - `move` never creates duplicates: it relocates the row for that ID, collapses any duplicates already on the board (printing a warning), inserts in board order (priority, then ID; Done newest first), and is a no-op when the row is already in place. `--notes` replaces the Notes cell; `--priority P#` re-prioritizes. Every write is normalized: one blank line between blocks, no trailing whitespace, no blank run at the end of the file — so repeated sessions cannot grow the board's vertical gaps.
-- `fix` rewrites the board with that same canonical spacing and is idempotent. Run it once on a board that already accumulated blank lines; `validate` warns with the longest run it finds.
+- `fix` rewrites the board with that same canonical spacing and is idempotent. It is whitespace-only and always safe: it never reorders rows, changes priorities, edits cells, or drops a row, so run it on any board — including one that has unrelated validate errors. Run it once on a board that accumulated blank lines (older `board.py` copies added one per `move`); `validate` warns with the longest run it finds.
+- `move` is a strict no-op when the row is already in place, so it will not tighten an existing gap by itself — `fix` is the explicit trigger for spacing. `move` writes are then normalized, so spacing cannot regress afterwards.
+- Every `board.py` write first copies the current board to `.plans/todo.md.bak` (one write deep). If the board is ever lost, truncated, or overwritten, restore it with `cp .plans/todo.md.bak .plans/todo.md` and run `validate`. `status` reports whether a backup exists; `init` refuses while one is visible next to a missing board.
 - `next-id` is only a calculation. Claim the ID it prints by creating the plan file first, then re-run it — same rule as the manual procedure below.
 - Run `fix` and then `validate` after any manual board edit (hand-added rows are where blank runs and stray spacing come from), and before marking an item Done; fix every ERROR before proceeding. Warnings flag convention drift (missing `owner=`/`completed=`, unsorted rows, blank-line runs) and are worth fixing but do not gate.
 
@@ -101,6 +105,16 @@ Use when told to do all todo items, tasks, or plans. Process ready and draft ite
 ## Concurrency
 
 Serialize board writes through one coordinator when agents run concurrently; an owner cell is not a lock. Re-read before edits and preserve others' changes. After each update, run `board.py validate` — it verifies unique IDs across both `todo.md` and `.plans/`, valid priorities, existing plan links, and exactly one row per task. Keep completed records and plans. `board.py` replaces the board file atomically, but it does not serialize writers — the coordinator rule still applies.
+
+## Maintaining board.py
+
+`board.py` is the only thing that should write the board; treat it as source, not a scratch script.
+
+- Canonical tree: `~/workspace/repo-todo` (origin `github.com/smhanov/repo-todo`). Edit there, never in a deployed copy — deployed copies are overwritten on the next sync.
+- Its regression suite ships beside it: `python3 -m unittest test_board` (stdlib only, ~2 s). Run it before and after any change to insertion, sorting, or spacing.
+- Line-oriented writer rule: the row builder returns a **bare** line and `write_board`'s `"\n".join` owns the newline. A builder that appends its own `\n` doubles it once per write, which is how boards grow a blank line per transition. Prove it with an invariant over repetitions — count blank lines before and after N moves and require equality — not by eyeballing one diff.
+- Ship the fix to consumers: copy `board.py`, `SKILL.md`, `README.md`, `test_board.py` into `~/.hermes/skills/repo-todo/`, run the tests there, commit and push, then prove the published artifact: `curl -sL https://raw.githubusercontent.com/smhanov/repo-todo/main/board.py | diff - <local board.py>` must be empty. Agents install from raw, so an unpushed fix reaches nobody.
+- Other checkouts (e14, steve-air, aorus opencode/Claude skill dirs) get the fix by re-copying or `git pull`; then run `board.py fix` once in every repo whose board predates the fix.
 
 ## Standing facts (2026-10)
 

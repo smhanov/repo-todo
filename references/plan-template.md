@@ -1,6 +1,6 @@
 # Plan template
 
-The `<ID>` in the title must be the ID just allocated by the `ls | tail` procedure in SKILL.md. Do not invent one, and do not copy an example ID from this file.
+The `<ID>` in the title must be allocated through SKILL.md's numeric-max/`board.py next-id` procedure (under the exclusive coordinator lease in parallel mode). Do not invent one, and do not copy an example ID from this file.
 
 Keep plans self-contained and proportional to the task. Replace instructions below with concrete facts; omit genuinely irrelevant sections. Link source paths/symbols, not just conversation history. Recheck source before execution; label hypotheses and never invent paths, commands, or test results. Always provide an implementation overview so human reviewers can grasp the overall technical approach at a glance without having to deduce it from granular steps.
 
@@ -69,4 +69,7 @@ to pass; record and justify legitimate scope changes.>
 - Evidence: <AC IDs, actual commands/checks, outcomes, date; distinguish not run>
 - Remaining/blocker: <unfinished work, failed attempts, required decision>
 - Next action: <specific restart instruction; branch/worktree if relevant>
+- Parallel handoff (if enabled): <assigned owner and plan ownership transfer;
+  allocator reservation, worktree, branch, base SHA, commits, verification,
+  integration SHAs and recovery action. Coordinator owns journal/board.>
 ```

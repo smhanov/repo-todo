@@ -10,8 +10,8 @@ Use this for a repository's bugs, features, implementation plans, and task statu
 ## Setup
 
 - Use the target checkout root; read its applicable agent instructions, and survey the board with `python3 <this-skill-dir>/board.py status`. Never decide whether the board exists from a glob or `ls`: glob tools skip hidden (dot) directories, and `.plans/` is hidden, so an empty result proves nothing. Create a missing board only with `board.py init` — it writes the canonical empty board and refuses unless `.plans/` is empty, because plan files or a leftover backup mean the board exists or was lost (recover it; do not overwrite). NEVER create, overwrite, or delete `.plans/todo.md` with Write/Edit/file tools: `board.py` is the only writer. Preserve existing tasks and plans.
-- Ensure root `.gitignore` ignores `.plans/`; append `/.plans/` only if no effective rule there covers it. Preserve other rules; verify with `git check-ignore --no-index`. Do not untrack already tracked files automatically.
-- Treat `.plans/todo.md` as authoritative for status. Ignored plans are checkout-local: parallel worktrees need one coordinator board and explicit plan handoffs.
+- By default ensure root `.gitignore` ignores `.plans/`; append `/.plans/` only if no effective rule there covers it. Preserve other rules; verify with `git check-ignore --no-index`. Do not untrack already tracked files automatically. If a repository intentionally tracks `.plans/`, preserve its policy; do not force-add ignored plans.
+- Treat `.plans/todo.md` as authoritative for status. Ignored plans are checkout-local; optional parallel worktrees must expose one authoritative plans directory and obey the coordination protocol.
 - Never refer to plans in source code. `.plans/` contents are temporary working notes, not part of the codebase. Do not add imports, comments, links, or task/plan IDs pointing at plans in source files.
 
 ## Board
@@ -96,15 +96,40 @@ python3 <this-skill-dir>/board.py move T007 done --priority P1 --notes "complete
 
 ## Do All
 
-Use when told to do all todo items, tasks, or plans. Process ready and draft items one at a time, in board order (priority, then ID), until none remain:
+Use when told to do all todo items, tasks, or plans. **Serial Do All is
+the default**; do not infer permission to run parallel workers from a generic
+Do All request. Process ready and draft items in board order:
 
-1. **Delegate:** Claim the item per Claim, then launch exactly one subagent and block until it reports completion before doing anything else. Never run subagents in parallel and never implement the item yourself. Give it the checkout root, plan path, and applicable agent instructions. If the plan is a draft, the subagent expands it to ready (per the plan template, including the implementation overview). Otherwise the subagent implements it per Execute, updating the plan's checkboxes, evidence, and next action as it goes. The subagent does not commit or move board rows.
-2. **Verify:** Review the subagent's diff and run the plan's checks yourself; fix any problems directly. Then complete the item per Complete. Afterwards, capture follow-up work: any problems found, or work identified during the task but not done, must be recorded as a new Todo row with a draft plan (per Capture) before starting the next item.
-3. **Commit:** Commit the task's changes (including board and plan updates) with a message matching repo style before starting the next item.
+1. **Delegate:** Claim the item and, when the host permits delegation, launch
+   exactly one subagent and await its result before starting another. Never run
+   serial-mode subagents in parallel. Give it the checkout root, plan path,
+   and project instructions. For a draft, expand it to ready before implementing.
+   The worker does not move board rows or commit in serial mode. If the host
+   cannot delegate, follow its permissions rather than fabricating a worker.
+2. **Verify:** Review the diff, run the plan's checks and resolve problems.
+   Complete per Complete, and capture follow-ups through Capture.
+3. **Commit:** Commit task source changes according to repository policy.
+   Ignored `.plans/` files stay local/untracked: **never force-add them**.
+   If the project intentionally tracks them, include plan/board updates in
+   coordinator commits without changing its tracking policy.
+
+### Optional coordinated parallel Do All
+
+Only on an explicit request for parallel execution (or an explicit project
+configuration authorizing it), read and follow
+[the parallel Do All protocol](references/parallel-do-all.md) **in full**.
+It defines the exclusive coordinator lease (enforced for cooperative
+coordinators by `parallel_guard.py`), allocator contract, single board
+and ID writer, symlinked authoritative plans, exclusive plan handoffs,
+dependencies and draft preparation, bounded scheduling, worker commits,
+serial cherry-pick integration, post-integration verification, and crash
+recovery. Default to two workers only after all preflights pass. Without a
+verified allocator, exclusive coordinator gate, safe worktrees or host
+delegation, use serial Do All. Never treat symlinks or owner notes as locks.
 
 ## Concurrency
 
-Serialize board writes through one coordinator when agents run concurrently; an owner cell is not a lock. Re-read before edits and preserve others' changes. After each update, run `board.py validate` — it verifies unique IDs across both `todo.md` and `.plans/`, valid priorities, existing plan links, and exactly one row per task. Keep completed records and plans. `board.py` replaces the board file atomically, but it does not serialize writers — the coordinator rule still applies.
+Serialize board writes through one exclusively leased coordinator when agents run concurrently; an owner cell is not a lock. Re-read before edits and preserve others' changes. After each update, run `board.py validate` — it verifies unique IDs across both `todo.md` and `.plans/`, valid priorities, existing plan links, and exactly one row per task. Keep completed records and plans. `board.py` replaces the board file atomically, but it does not serialize writers — the coordinator rule still applies.
 
 ## Maintaining board.py
 
@@ -113,10 +138,10 @@ Serialize board writes through one coordinator when agents run concurrently; an 
 - Canonical tree: `~/workspace/repo-todo` (origin `github.com/smhanov/repo-todo`). Edit there, never in a deployed copy — deployed copies are overwritten on the next sync.
 - Its regression suite ships beside it: `python3 -m unittest test_board` (stdlib only, ~2 s). Run it before and after any change to insertion, sorting, or spacing.
 - Line-oriented writer rule: the row builder returns a **bare** line and `write_board`'s `"\n".join` owns the newline. A builder that appends its own `\n` doubles it once per write, which is how boards grow a blank line per transition. Prove it with an invariant over repetitions — count blank lines before and after N moves and require equality — not by eyeballing one diff.
-- Ship the fix to consumers: copy `board.py`, `SKILL.md`, `README.md`, `test_board.py` into `~/.hermes/skills/repo-todo/`, run the tests there, commit and push, then prove the published artifact: `curl -sL https://raw.githubusercontent.com/smhanov/repo-todo/main/board.py | diff - <local board.py>` must be empty. Agents install from raw, so an unpushed fix reaches nobody.
+- When explicitly publishing a release (not merely editing the checkout), ship the fix to consumers: copy `board.py`, `SKILL.md`, `README.md`, `test_board.py` into `~/.hermes/skills/repo-todo/`, run the tests there, commit and push, then prove the published artifact: `curl -sL https://raw.githubusercontent.com/smhanov/repo-todo/main/board.py | diff - <local board.py>` must be empty. Agents install from raw, so an unpushed fix reaches nobody.
 - Other checkouts (e14, steve-air, aorus opencode/Claude skill dirs) get the fix by re-copying or `git pull`; then run `board.py fix` once in every repo whose board predates the fix.
 
 ## Standing facts (2026-10)
 
 - Checkouts carrying repo-todo: Hermes `skills/`, e14 + steve-air + aorus `opencode` skills dirs, steve-air Claude `skills/`, staging at `~/workspace/repo-todo`.
-- Multi-task pushes = Do-All: run subagents SERIALLY; the parent verifies + commits. Never let two agents edit the same files in parallel.
+- Default Do All remains serial; optional parallel Do All requires the explicitly configured, verified isolated-worktree protocol above.

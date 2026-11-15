@@ -162,7 +162,7 @@ Multiple agents (or an agent plus you) can share one repo without stepping on ea
 - **Claiming** a task = moving its row to *In Progress* with `owner=...; updated=...` in Notes. The owner field is a convention, not a lock — but the rule is absolute: **never take another active owner's item without an explicit handoff.**
 - **Serialized writes:** when several agents run concurrently, board edits go through one coordinator. Re-read the board immediately before editing; preserve other agents' rows.
 - **Post-write invariants:** unique IDs, valid priorities, existing plan links, exactly one row per task — checked after every update.
-- **Boards are checkout-local** (`.plans/` is gitignored by convention), so parallel worktrees each get a coordinator board and hand off plans explicitly.
+- **One authoritative board** per coordination run. Ignored `.plans/` is checkout-local by default; opt-in parallel workers can expose that single plans directory through verified symlinks. The symlink is not a write-protection mechanism.
 
 ## "Do all the tasks" mode
 
@@ -170,13 +170,36 @@ The workflow that makes the whole thing pay off. When you tell the agent to exec
 
 1. **Delegate** — claim the item, launch exactly one implementation subagent, and block until it reports. Drafts get expanded to ready first.
 2. **Verify** — review the subagent's diff and run the plan's acceptance checks itself.
-3. **Commit** — commit task + board + plan updates with a repo-style message, then move to the next item.
+3. **Commit** — commit task code with a repo-style message. Ignored plans and board remain local; if the repository intentionally tracks them, the coordinator commits them under that existing policy.
 
 The reason behind this structure is **context-window economics**. The orchestrating agent offloads actual implementation to subagents, so implementation burns *their* context, not its own. The orchestrator only has to read diffs and run checks — a fraction of the token cost — which lets it drive through the whole board in one session without degrading.
 
 And like a good manager, it deals with what comes back: if a subagent hit problems, it fixes or unblocks them directly; if the task surfaced new work, it doesn't drop it — it files new Todo rows with draft plans before moving on. Nothing discovered mid-task evaporates.
 
 Because verification and committing are separated from implementation, you also get clean per-task commits and an audit trail — and because it's one subagent at a time, you never get five half-finished features.
+
+## Optional parallel Do All
+
+For projects with a documented, collision-safe worktree allocator and a host
+that permits agent delegation, an **explicitly enabled** parallel mode can run
+independent ready tasks in isolated worktrees (default maximum: two workers).
+Serial Do All remains the default and fallback.
+
+A single coordinator (using the bundled `parallel_guard.py` advisory lease
+or an equivalent exclusive project lock) owns the canonical board, task IDs, journal,
+scheduling and integration. Worker worktrees may symlink the **same**
+authoritative `.plans/` directory, but the symlink does not prevent writes:
+each worker edits only its assigned plan and task code. Dependencies become
+satisfied **after** serial integration and verification, not when a worker
+finishes. Workers commit code on task branches; the coordinator cherry-picks
+one task at a time, reruns checks in the integration checkout, and handles
+completion and resource release. Drafts must be prepared first, ambiguous
+resource conflicts are serialized, and interrupted work is preserved.
+
+See the [complete protocol and project allocator contract](references/parallel-do-all.md)
+for preflight, lease/recovery, safe fallback, dependency recording, tracked
+versus ignored plans, and regression scenarios. No universal allocator or
+project-specific filesystem/runtime assumptions are bundled.
 
 ## Installation
 
